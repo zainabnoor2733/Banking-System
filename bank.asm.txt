@@ -1,0 +1,413 @@
+; ============================================================
+; Project  : Simple Banking System (CLI)
+; Course   : CS-226 Computer Organization and Assembly Language
+; Assembler: MASM x86 (32-bit) with the Irvine32 library
+; Features : Create account, Deposit, Withdraw, Check balance,
+;            Show all accounts, Exit
+; Limits   : 5 accounts (numbered 1-5), balance limit 10000 each
+;
+; Irvine32 procedures used:
+;   WriteString : prints the null-terminated string whose address is in EDX
+;   WriteChar   : prints the character in AL
+;   ReadDec     : reads an unsigned number from keyboard into EAX (CF=1 if invalid)
+;   Crlf        : moves the cursor to the next line
+; ============================================================
+
+INCLUDE Irvine32.inc
+
+MAX_ACC = 5                     ; constant: maximum number of accounts
+MAX_BAL = 10000                 ; constant: maximum balance per account
+
+; ------------------------------------------------------------
+; DATA SECTION  (data types and memory allocation)
+; ------------------------------------------------------------
+.data
+    ; ---- bank records ----
+    balances  DWORD MAX_ACC DUP(0)   ; 5 doublewords (32-bit), balance of each account
+    active    BYTE  MAX_ACC DUP(0)   ; 5 bytes, 0 = slot free, 1 = account created
+    totalBank DWORD 0                ; variable: total money in the bank
+
+    ; ---- messages (each string ends with 0 = null terminator) ----
+    msgTitle   BYTE 0Dh,0Ah,"===== SIMPLE BANKING SYSTEM =====",0Dh,0Ah,0
+    msgMenu    BYTE "1. Create Account",0Dh,0Ah
+               BYTE "2. Deposit",0Dh,0Ah
+               BYTE "3. Withdraw",0Dh,0Ah
+               BYTE "4. Check Balance",0Dh,0Ah
+               BYTE "5. Show All Accounts",0Dh,0Ah
+               BYTE "6. Exit",0Dh,0Ah
+               BYTE "Enter choice (1-6): ",0
+    msgInvalid BYTE "Invalid choice! Try again.",0Dh,0Ah,0
+    msgAskAcc  BYTE "Enter account number (1-5): ",0
+    msgAskAmt  BYTE "Enter amount: ",0
+    msgBadAcc  BYTE "Invalid account number!",0Dh,0Ah,0
+    msgNoAcc   BYTE "This account has not been created yet!",0Dh,0Ah,0
+    msgBadAmt  BYTE "Invalid amount!",0Dh,0Ah,0
+    msgCreated BYTE "Account created successfully. Your account number is: ",0
+    msgFull    BYTE "Bank is full! No more accounts can be created.",0Dh,0Ah,0
+    msgDepOk   BYTE "Deposit successful.",0Dh,0Ah,0
+    msgWdOk    BYTE "Withdrawal successful.",0Dh,0Ah,0
+    msgNoFunds BYTE "Insufficient balance!",0Dh,0Ah,0
+    msgLimit   BYTE "Balance limit (10000) would be exceeded!",0Dh,0Ah,0
+    msgBalance BYTE "Current balance: ",0
+    msgAccLbl  BYTE "Account ",0
+    msgBalLbl  BYTE "  Balance: ",0
+    msgNone    BYTE "No accounts have been created yet.",0Dh,0Ah,0
+    msgTotal   BYTE "Total money in bank: ",0
+    msgBye     BYTE 0Dh,0Ah,"Thank you for using the banking system. Goodbye!",0Dh,0Ah,0
+
+; ------------------------------------------------------------
+; CODE SECTION
+; ------------------------------------------------------------
+.code
+
+; ============================================================
+; main : program entry, shows the menu in a loop
+; ============================================================
+main PROC
+
+MenuLoop:
+    mov edx, OFFSET msgTitle    ; IMMEDIATE addressing: EDX = address of string
+    call WriteString
+    mov edx, OFFSET msgMenu
+    call WriteString
+
+    call ReadDec                ; EAX = choice, CF = 1 if input is invalid
+    jc  BadChoice
+
+    ; ---- decide what to do (control flow: CMP + conditional jumps) ----
+    cmp eax, 1
+    je  DoCreate
+    cmp eax, 2
+    je  DoDeposit
+    cmp eax, 3
+    je  DoWithdraw
+    cmp eax, 4
+    je  DoBalance
+    cmp eax, 5
+    je  DoShowAll
+    cmp eax, 6
+    je  DoExit
+
+BadChoice:
+    mov edx, OFFSET msgInvalid  ; none matched
+    call WriteString
+    jmp MenuLoop
+
+DoCreate:
+    call CreateAccount
+    jmp MenuLoop
+DoDeposit:
+    call Deposit
+    jmp MenuLoop
+DoWithdraw:
+    call Withdraw
+    jmp MenuLoop
+DoBalance:
+    call CheckBalance
+    jmp MenuLoop
+DoShowAll:
+    call ShowAll
+    jmp MenuLoop
+
+DoExit:
+    mov edx, OFFSET msgBye
+    call WriteString
+    exit                        ; Irvine32 macro: ends the program
+main ENDP
+
+; ============================================================
+; CreateAccount : finds the first free slot and activates it
+; Uses: INDEXED addressing  active[ebx]  and  balances[ebx*4]
+; ============================================================
+CreateAccount PROC
+    push eax                    ; save registers we will change
+    push ebx
+    push ecx
+    push edx
+
+    mov ebx, 0                  ; EBX = index of slot being checked (0..4)
+    mov ecx, MAX_ACC            ; ECX = loop counter
+
+FindFree:
+    cmp active[ebx], 0          ; is this slot free? (indexed addressing)
+    je  FoundFree
+    inc ebx                     ; try next slot
+    loop FindFree               ; ECX-- and repeat while ECX != 0
+
+    mov edx, OFFSET msgFull     ; loop ended: no free slot
+    call WriteString
+    jmp CA_Done
+
+FoundFree:
+    mov active[ebx], 1          ; mark account as created
+    mov balances[ebx*4], 0      ; starting balance = 0 (each balance is 4 bytes)
+
+    mov edx, OFFSET msgCreated
+    call WriteString
+    mov eax, ebx
+    inc eax                     ; index 0 -> account number 1
+    call PrintNumber
+    call Crlf
+
+CA_Done:
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+CreateAccount ENDP
+
+; ============================================================
+; Deposit : adds an amount to an account
+; ============================================================
+Deposit PROC
+    push eax
+    push ebx
+    push edx
+
+    call GetAccount             ; EBX = account index, CF = 1 if error
+    jc   DP_Done
+
+    mov edx, OFFSET msgAskAmt
+    call WriteString
+    call ReadDec                ; EAX = amount, CF = 1 if invalid
+    jc   DP_BadAmt
+    cmp eax, 0
+    je   DP_BadAmt              ; amount 0 is not allowed
+
+    add eax, balances[ebx*4]    ; EAX = amount + old balance
+    jc  DP_Limit                ; carry means 32-bit overflow
+    cmp eax, MAX_BAL
+    ja  DP_Limit                ; above 10000 not allowed
+    mov balances[ebx*4], eax    ; store new balance
+
+    mov edx, OFFSET msgDepOk
+    call WriteString
+    jmp DP_Done
+
+DP_Limit:
+    mov edx, OFFSET msgLimit
+    call WriteString
+    jmp DP_Done
+
+DP_BadAmt:
+    mov edx, OFFSET msgBadAmt
+    call WriteString
+
+DP_Done:
+    pop edx
+    pop ebx
+    pop eax
+    ret
+Deposit ENDP
+
+; ============================================================
+; Withdraw : subtracts an amount from an account
+; ============================================================
+Withdraw PROC
+    push eax
+    push ebx
+    push edx
+
+    call GetAccount
+    jc   WD_Done
+
+    mov edx, OFFSET msgAskAmt
+    call WriteString
+    call ReadDec
+    jc   WD_BadAmt
+    cmp eax, 0
+    je   WD_BadAmt
+
+    cmp eax, balances[ebx*4]    ; compare amount with balance
+    ja  WD_NoFunds              ; amount > balance -> not allowed
+    sub balances[ebx*4], eax    ; balance = balance - amount
+
+    mov edx, OFFSET msgWdOk
+    call WriteString
+    jmp WD_Done
+
+WD_NoFunds:
+    mov edx, OFFSET msgNoFunds
+    call WriteString
+    jmp WD_Done
+
+WD_BadAmt:
+    mov edx, OFFSET msgBadAmt
+    call WriteString
+
+WD_Done:
+    pop edx
+    pop ebx
+    pop eax
+    ret
+Withdraw ENDP
+
+; ============================================================
+; CheckBalance : shows the balance of one account
+; ============================================================
+CheckBalance PROC
+    push eax
+    push ebx
+    push edx
+
+    call GetAccount
+    jc   CB_Done
+
+    mov edx, OFFSET msgBalance
+    call WriteString
+    mov eax, balances[ebx*4]    ; read the balance (indexed addressing)
+    call PrintNumber
+    call Crlf
+
+CB_Done:
+    pop edx
+    pop ebx
+    pop eax
+    ret
+CheckBalance ENDP
+
+; ============================================================
+; ShowAll : prints every created account and the total money
+; Uses: REGISTER INDIRECT addressing  mov eax,[esi]
+;       DIRECT addressing             add totalBank,eax
+; ============================================================
+ShowAll PROC
+    push eax
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+
+    mov totalBank, 0            ; reset total
+    mov edi, 0                  ; EDI = how many accounts exist
+    mov ebx, 0                  ; EBX = account index
+    mov esi, OFFSET balances    ; ESI = address of balances[0]
+    mov ecx, MAX_ACC            ; loop 5 times
+
+SA_Loop:
+    cmp active[ebx], 1          ; skip accounts that do not exist
+    jne SA_Next
+    inc edi                     ; count this account
+
+    mov edx, OFFSET msgAccLbl
+    call WriteString
+    mov eax, ebx
+    inc eax
+    call PrintNumber            ; print account number
+
+    mov edx, OFFSET msgBalLbl
+    call WriteString
+    mov eax, [esi]              ; REGISTER INDIRECT: EAX = value at address in ESI
+    add totalBank, eax          ; DIRECT: add to variable
+    call PrintNumber            ; print balance
+    call Crlf
+
+SA_Next:
+    inc ebx                     ; next account index
+    add esi, 4                  ; next balance (doublewords are 4 bytes)
+    loop SA_Loop
+
+    cmp edi, 0
+    jne SA_Total
+    mov edx, OFFSET msgNone     ; no account was found
+    call WriteString
+    jmp SA_Done
+
+SA_Total:
+    mov edx, OFFSET msgTotal
+    call WriteString
+    mov eax, totalBank
+    call PrintNumber
+    call Crlf
+
+SA_Done:
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+ShowAll ENDP
+
+; ============================================================
+; GetAccount : asks for account number 1-5 and validates it
+; OUT: EBX = index (0-4), CF = 0 if OK, CF = 1 if invalid
+; ============================================================
+GetAccount PROC
+    push eax
+    push edx
+
+    mov edx, OFFSET msgAskAcc
+    call WriteString
+    call ReadDec                ; EAX = number typed, CF = 1 if invalid
+    jc  GA_Bad
+
+    cmp eax, 1
+    jb  GA_Bad                  ; below 1
+    cmp eax, MAX_ACC
+    ja  GA_Bad                  ; above 5
+
+    dec eax                     ; account 1..5 -> index 0..4
+    mov ebx, eax                ; EBX = index
+
+    cmp active[ebx], 1          ; was this account created?
+    jne GA_NotActive
+    clc                         ; CF = 0 -> success
+    jmp GA_Done
+
+GA_NotActive:
+    mov edx, OFFSET msgNoAcc
+    call WriteString
+    stc                         ; CF = 1 -> error
+    jmp GA_Done
+
+GA_Bad:
+    mov edx, OFFSET msgBadAcc
+    call WriteString
+    stc
+
+GA_Done:
+    pop edx                     ; POP does not change the flags, so CF is kept
+    pop eax
+    ret
+GetAccount ENDP
+
+; ============================================================
+; PrintNumber : prints the unsigned number in EAX
+; Method: divide by 10 again and again, PUSH each remainder,
+;         then POP them (reverse order) to print the digits
+; ============================================================
+PrintNumber PROC
+    push eax
+    push ebx
+    push ecx
+    push edx
+
+    mov ebx, 10                 ; divisor
+    mov ecx, 0                  ; ECX = number of digits
+
+PN_Divide:
+    mov edx, 0                  ; clear EDX before DIV (EDX:EAX is divided)
+    div ebx                     ; EAX = quotient, EDX = remainder (a digit)
+    push edx                    ; STACK: save digit
+    inc ecx
+    cmp eax, 0
+    jne PN_Divide               ; repeat until quotient is 0
+
+PN_Print:
+    pop eax                     ; STACK: last digit comes out first
+    add al, '0'                 ; digit -> ASCII character
+    call WriteChar              ; prints the character in AL
+    loop PN_Print               ; ECX digits to print
+
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+PrintNumber ENDP
+
+END main
